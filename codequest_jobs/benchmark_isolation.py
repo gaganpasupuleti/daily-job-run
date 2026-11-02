@@ -8,34 +8,19 @@ from urllib.parse import urlsplit
 URL_PATTERN = re.compile(r"https?://[^\s\"']+", re.IGNORECASE)
 
 PRODUCTION_DB_KEYS = frozenset({
-    "JOB_READY_DATABASE_URL",
-    "JOB_READY_APP_DATABASE_URL",
-    "JOBS_SOURCE_DATABASE_URL",
-    "DATABASE_URL",
-    "DATABASE_URL_SYNC",
-    "JOBS_APPLY_DATABASE_URL",
-    "JOBREADY_UI_SYNC_APP_URL",
-    "JOBREADY_UI_SYNC_CATALOG_URL",
-    "JOBREADY_DAILY_CATALOG_URL",
-    "JOBREADY_DAILY_APP_URL",
-    "JOBREADY_SENTINEL_CODEQUEST_URL",
-    "JOBREADY_SENTINEL_SCRAPER_URL",
-    "SQL_SANDBOX_ADMIN_DATABASE_URL",
-    "SQL_SANDBOX_RUNNER_DATABASE_URL",
+    "JOB_READY_DATABASE_URL", "JOB_READY_APP_DATABASE_URL", "JOBS_SOURCE_DATABASE_URL",
+    "DATABASE_URL", "DATABASE_URL_SYNC", "JOBS_APPLY_DATABASE_URL",
+    "JOBREADY_UI_SYNC_APP_URL", "JOBREADY_UI_SYNC_CATALOG_URL",
+    "JOBREADY_DAILY_CATALOG_URL", "JOBREADY_DAILY_APP_URL",
+    "JOBREADY_SENTINEL_CODEQUEST_URL", "JOBREADY_SENTINEL_SCRAPER_URL",
+    "SQL_SANDBOX_ADMIN_DATABASE_URL", "SQL_SANDBOX_RUNNER_DATABASE_URL",
+    "JOBREADY_AUDIT_READONLY_URL",
 })
 
 SECRET_KEYS = frozenset({
-    "PGPASSWORD",
-    "PGHOST",
-    "PGHOSTADDR",
-    "PGSERVICE",
-    "PGSERVICEFILE",
-    "PGPASSFILE",
-    "GREENHOUSE_HARVEST_CLIENT_SECRET",
-    "GREENHOUSE_HARVEST_CLIENT_ID",
-    "APIFY_TOKEN",
-    "RAILWAY_TOKEN",
-    "RAILWAY_API_TOKEN",
+    "PGPASSWORD", "PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGPASSFILE",
+    "GREENHOUSE_HARVEST_CLIENT_SECRET", "GREENHOUSE_HARVEST_CLIENT_ID",
+    "APIFY_TOKEN", "RAILWAY_TOKEN", "RAILWAY_API_TOKEN",
 })
 
 SYNC_FORBIDDEN_FLAGS = ("--sync-application",)
@@ -58,27 +43,25 @@ def _has_prefix_secret(key: str, value: str) -> bool:
 
 
 def check_public_collection_isolation(environ: dict[str, str] | None = None) -> None:
-    """Public live collection must not load catalog or production database settings."""
     env = environ if environ is not None else os.environ
     for key, value in env.items():
         if _has_prefix_secret(key, (value or "").strip()):
-            raise ValueError("Production or catalog database settings are forbidden for public collection benchmarks")
-    if (env.get("GITHUB_ACTIONS") or "").lower() == "true" and (env.get("INDEED_API_KEY") or "").strip():
-        # Allowed if operator configured; not a DB leak. No-op for indeed key.
-        pass
+            raise ValueError("Production/catalog settings are forbidden for public/local JSON benchmarks")
 
 
 def check_validation_benchmark_environment(environ: dict[str, str] | None = None) -> str:
-    """Validation benchmarks run only in private, authorized environments."""
+    """Require explicitly configured read-only role and refuse hosted GitHub runners."""
     env = environ if environ is not None else os.environ
     if (env.get("GITHUB_ACTIONS") or "").lower() == "true":
-        raise ValueError("Live catalog validation benchmarks must not run on GitHub-hosted runners")
-    url = (env.get("JOBREADY_AUDIT_READONLY_URL") or env.get("JOB_READY_DATABASE_URL") or "").strip()
+        raise ValueError("Catalog validation must not run on GitHub Actions")
+    # No fallback to JOB_READY_DATABASE_URL; it might be a privileged writer.
+    url = (env.get("JOBREADY_AUDIT_READONLY_URL") or "").strip()
     if not url:
-        raise ValueError("Read-only catalog URL must be configured for validation benchmarks")
+        raise ValueError("Dedicated read-only catalog URL is required")
     parsed = urlsplit(url)
-    if parsed.scheme not in ("postgresql", "postgres"):
-        raise ValueError("Read-only catalog URL must use postgresql scheme")
+    if parsed.scheme not in ("postgresql", "postgres") or not parsed.hostname:
+        raise ValueError("Read-only catalog URL must be PostgreSQL with a hostname")
+    # Role permissions must ALSO be restricted to SELECT in PostgreSQL.
     return url
 
 
