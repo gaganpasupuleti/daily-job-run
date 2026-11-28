@@ -1,4 +1,5 @@
-# JobReady catalog: scrape → upsert → validate → optional browse membership sync.
+# Scheduled: every 7h — validate 200 catalog rows + browse membership sync (no scrape).
+# Manual: scrape/validate/full-audit options via workflow_dispatch.
 #
 # Required repository secrets:
 #   JOB_READY_DATABASE_URL — Postgres URL for validated_jobs catalog
@@ -14,8 +15,8 @@ name: jobready-daily
 
 on:
   schedule:
-    # 06:30 IST (01:00 UTC)
-    - cron: "0 1 * * *"
+    # Every 7 hours UTC → ~05:30, 12:30, 19:30, 02:30 IST
+    - cron: "0 */7 * * *"
   workflow_dispatch:
     inputs:
       skip_scrape:
@@ -78,7 +79,9 @@ jobs:
         run: |
           set -euo pipefail
           ARGS=()
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.skip_scrape }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            ARGS+=(--skip-scrape)
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.skip_scrape }}" = "true" ]; then
             ARGS+=(--skip-scrape)
           fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_audit }}" = "true" ]; then
