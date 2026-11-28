@@ -1,21 +1,21 @@
-# Scheduled JobReady catalog pipeline: scrape → upsert → validate (default 200 rows).
-# Does not push to student browse (no application sync). Add a separate workflow for prod push.
+# JobReady catalog: scrape → upsert → validate → optional browse membership sync.
 #
-# Required repository secret:
+# Required repository secrets:
 #   JOB_READY_DATABASE_URL — Postgres URL for validated_jobs catalog
 #
-# Optional secrets (better Indeed coverage, fewer inconclusive):
-#   INDEED_API_KEY
-#   GREENHOUSE_HARVEST_CLIENT_ID
-#   GREENHOUSE_HARVEST_CLIENT_SECRET
-#   GREENHOUSE_HARVEST_USER_ID
+# Optional (browse sync after daily run / morning schedule):
+#   JOB_READY_APP_DATABASE_URL — student JobReady app DB (jobs table)
+#   JOBREADY_APP_CONFIRM_TARGET — host:port/database only (not a DSN), e.g. host:5432/railway
+#
+# Optional (better Indeed / Greenhouse validation):
+#   INDEED_API_KEY, GREENHOUSE_HARVEST_*
 
 name: jobready-daily
 
 on:
   schedule:
-    # 02:00 IST (20:30 UTC previous calendar day)
-    - cron: "30 20 * * *"
+    # 06:30 IST (01:00 UTC)
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       skip_scrape:
@@ -33,6 +33,11 @@ on:
         required: false
         default: false
         type: boolean
+      sync_browse:
+        description: "Align JobReady browse jobs with catalog active rows (needs app secrets)"
+        required: false
+        default: true
+        type: boolean
 
 concurrency:
   group: jobready-daily-production
@@ -44,6 +49,7 @@ jobs:
     timeout-minutes: 150
     env:
       JOB_READY_DATABASE_URL: ${{ secrets.JOB_READY_DATABASE_URL }}
+      JOB_READY_APP_DATABASE_URL: ${{ secrets.JOB_READY_APP_DATABASE_URL }}
       INDEED_API_KEY: ${{ secrets.INDEED_API_KEY }}
       GREENHOUSE_HARVEST_CLIENT_ID: ${{ secrets.GREENHOUSE_HARVEST_CLIENT_ID }}
       GREENHOUSE_HARVEST_CLIENT_SECRET: ${{ secrets.GREENHOUSE_HARVEST_CLIENT_SECRET }}
@@ -72,12 +78,12 @@ jobs:
         run: |
           set -euo pipefail
           ARGS=()
-          if [ "${{ inputs.skip_scrape }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.skip_scrape }}" = "true" ]; then
             ARGS+=(--skip-scrape)
           fi
-          if [ "${{ inputs.full_audit }}" = "true" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_audit }}" = "true" ]; then
             ARGS+=(--full-audit)
-          else
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             LIMIT="${{ inputs.validation_limit }}"
             if [ -n "$LIMIT" ] && [ "$LIMIT" != "200" ]; then
               ARGS+=(--validation-limit "$LIMIT")
@@ -94,3 +100,37 @@ jobs:
             codequest_jobs/output/runs/*.json
             codequest_jobs/output/jobready_daily_*.json
           if-no-files-found: ignore
+
+  browse-sync:
+    needs: daily
+    if: >-
+      always() && needs.daily.result == 'success'
+      && secrets.JOB_READY_APP_DATABASE_URL != ''
+      && secrets.JOBREADY_APP_CONFIRM_TARGET != ''
+      && (
+        github.event_name == 'schedule'
+        || (github.event_name == 'workflow_dispatch' && inputs.sync_browse == true)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      JOB_READY_DATABASE_URL: ${{ secrets.JOB_READY_DATABASE_URL }}
+      JOB_READY_APP_DATABASE_URL: ${{ secrets.JOB_READY_APP_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r naukri_jobs_scraper/requirements.txt
+
+      - name: Sync browse membership
+        env:
+          CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+        run: |
+          set -euo pipefail
+          python codequest_jobs/sync_job_ready_ui.py --confirm-target "$CONFIRM_TARGET"
