@@ -41,10 +41,24 @@ from jobready_catalog import (  # noqa: E402
 from jobready_validator import validate_candidates  # noqa: E402
 from link_policy import SUPPORTED_LIFECYCLE_SOURCES  # noqa: E402
 from normalize import source_job_id  # noqa: E402
+from run_all_sources import ScrapeResult  # noqa: E402
 from run_journal import RunJournal  # noqa: E402
 
 OUTPUT_DIR = ROOT / "output"
 RUNS_DIR = OUTPUT_DIR / "runs"
+
+
+def _empty_scrape_result() -> ScrapeResult:
+    moment = datetime.now(timezone.utc).isoformat()
+    return ScrapeResult(
+        jobs=[],
+        per_source={},
+        per_family={},
+        errors=[],
+        sources_attempted=[],
+        started_at=moment,
+        finished_at=moment,
+    )
 
 
 def _stamp(moment: datetime) -> str:
@@ -409,6 +423,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"Catalog rows to validate on a normal run (default {DEFAULT_VALIDATION_LIMIT}).",
     )
     parser.add_argument("--full-audit", action="store_true", help="Validate every catalog row on a supported lifecycle source.")
+    parser.add_argument(
+        "--skip-scrape",
+        action="store_true",
+        help="Skip job collection; validate existing catalog rows only.",
+    )
     return parser.parse_args(argv)
 
 
@@ -485,6 +504,7 @@ def journal_run_fields(args: argparse.Namespace, *, injected_collector: bool) ->
         "max_pages": args.max_pages,
         "results_wanted": args.results_wanted,
         "hours_old": args.hours_old,
+        "skip_scrape": bool(args.skip_scrape),
         "injected_collector": injected_collector,
     }
 
@@ -523,19 +543,23 @@ def execute_daily(args: argparse.Namespace, *, collect=None, probes=None, journa
                 raise SystemExit("SCHEMA_REQUIRED " + "; ".join(problems))
             release_read_transaction(conn)
         scrape_started = time.perf_counter()
-        with journal.stage("scrape") as stage:
-            scraped = collector(
-                sources=args.sources,
-                max_pages=args.max_pages,
-                results_wanted=args.results_wanted,
-                hours_old=args.hours_old,
-                write_json=collect is None,
-            )
-            stage.counters.update(
-                jobs=len(scraped.jobs),
-                sources_attempted=len(scraped.sources_attempted or []),
-                source_errors=len(scraped.errors or []),
-            )
+        if args.skip_scrape:
+            journal.skip("scrape", "skip_scrape")
+            scraped = _empty_scrape_result()
+        else:
+            with journal.stage("scrape") as stage:
+                scraped = collector(
+                    sources=args.sources,
+                    max_pages=args.max_pages,
+                    results_wanted=args.results_wanted,
+                    hours_old=args.hours_old,
+                    write_json=collect is None,
+                )
+                stage.counters.update(
+                    jobs=len(scraped.jobs),
+                    sources_attempted=len(scraped.sources_attempted or []),
+                    source_errors=len(scraped.errors or []),
+                )
         _stage(
             f"scrape complete jobs={len(scraped.jobs)} "
             f"elapsed={round(time.perf_counter() - scrape_started, 3)}"
