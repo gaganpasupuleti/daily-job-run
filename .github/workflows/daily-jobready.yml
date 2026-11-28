@@ -105,8 +105,6 @@ jobs:
     needs: daily
     if: >-
       always() && needs.daily.result == 'success'
-      && secrets.JOB_READY_APP_DATABASE_URL != ''
-      && secrets.JOBREADY_APP_CONFIRM_TARGET != ''
       && (
         github.event_name == 'schedule'
         || (github.event_name == 'workflow_dispatch' && inputs.sync_browse == true)
@@ -133,4 +131,8 @@ jobs:
           CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
         run: |
           set -euo pipefail
+          if [ -z "${JOB_READY_APP_DATABASE_URL:-}" ] || [ -z "${CONFIRM_TARGET:-}" ]; then
+            echo "Browse sync skipped: add JOB_READY_APP_DATABASE_URL and JOBREADY_APP_CONFIRM_TARGET secrets"
+            exit 0
+          fi
           python codequest_jobs/sync_job_ready_ui.py --confirm-target "$CONFIRM_TARGET"
