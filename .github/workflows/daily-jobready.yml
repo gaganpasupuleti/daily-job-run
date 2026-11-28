@@ -126,13 +126,30 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r naukri_jobs_scraper/requirements.txt
 
+      - name: Preflight browse targets
+        run: |
+          set -euo pipefail
+          if [ -z "${JOB_READY_DATABASE_URL:-}" ]; then
+            echo "JOB_READY_DATABASE_URL is required for browse sync"
+            exit 1
+          fi
+          if [ -z "${JOB_READY_APP_DATABASE_URL:-}" ] || [ -z "${JOBREADY_APP_CONFIRM_TARGET:-}" ]; then
+            echo "::error::Browse sync needs repository secrets JOB_READY_APP_DATABASE_URL and JOBREADY_APP_CONFIRM_TARGET (host:port/database, not a DSN)"
+            exit 1
+          fi
+        env:
+          JOBREADY_APP_CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+
+      - name: Dry-run browse membership
+        env:
+          CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+        run: |
+          set -euo pipefail
+          python codequest_jobs/sync_job_ready_ui.py --dry-run
+
       - name: Sync browse membership
         env:
           CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
         run: |
           set -euo pipefail
-          if [ -z "${JOB_READY_APP_DATABASE_URL:-}" ] || [ -z "${CONFIRM_TARGET:-}" ]; then
-            echo "Browse sync skipped: add JOB_READY_APP_DATABASE_URL and JOBREADY_APP_CONFIRM_TARGET secrets"
-            exit 0
-          fi
           python codequest_jobs/sync_job_ready_ui.py --confirm-target "$CONFIRM_TARGET"
