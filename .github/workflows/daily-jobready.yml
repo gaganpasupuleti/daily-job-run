@@ -1,0 +1,87 @@
+# Scheduled JobReady catalog pipeline: scrape → upsert → validate (default 200 rows).
+# Does not push to student browse (no application sync). Add a separate workflow for prod push.
+#
+# Required repository secret:
+#   JOB_READY_DATABASE_URL — Postgres URL for validated_jobs catalog
+#
+# Optional secrets (better Indeed coverage, fewer inconclusive):
+#   INDEED_API_KEY
+#   GREENHOUSE_HARVEST_CLIENT_ID
+#   GREENHOUSE_HARVEST_CLIENT_SECRET
+#   GREENHOUSE_HARVEST_USER_ID
+
+name: jobready-daily
+
+on:
+  schedule:
+    # 02:00 IST (20:30 UTC previous calendar day)
+    - cron: "30 20 * * *"
+  workflow_dispatch:
+    inputs:
+      skip_scrape:
+        description: "Validation-only run (--skip-scrape)"
+        required: false
+        default: false
+        type: boolean
+      validation_limit:
+        description: "Catalog rows to validate (default 200)"
+        required: false
+        default: "200"
+        type: string
+
+concurrency:
+  group: jobready-daily-production
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      JOB_READY_DATABASE_URL: ${{ secrets.JOB_READY_DATABASE_URL }}
+      INDEED_API_KEY: ${{ secrets.INDEED_API_KEY }}
+      GREENHOUSE_HARVEST_CLIENT_ID: ${{ secrets.GREENHOUSE_HARVEST_CLIENT_ID }}
+      GREENHOUSE_HARVEST_CLIENT_SECRET: ${{ secrets.GREENHOUSE_HARVEST_CLIENT_SECRET }}
+      GREENHOUSE_HARVEST_USER_ID: ${{ secrets.GREENHOUSE_HARVEST_USER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r naukri_jobs_scraper/requirements.txt
+
+      - name: Preflight
+        run: |
+          if [ -z "$JOB_READY_DATABASE_URL" ]; then
+            echo "JOB_READY_DATABASE_URL secret is required"
+            exit 1
+          fi
+          python codequest_jobs/run_jobready_daily.py --preflight
+
+      - name: Daily run
+        run: |
+          set -euo pipefail
+          ARGS=()
+          if [ "${{ inputs.skip_scrape }}" = "true" ]; then
+            ARGS+=(--skip-scrape)
+          fi
+          LIMIT="${{ inputs.validation_limit }}"
+          if [ -n "$LIMIT" ] && [ "$LIMIT" != "200" ]; then
+            ARGS+=(--validation-limit "$LIMIT")
+          fi
+          python codequest_jobs/run_jobready_daily.py "${ARGS[@]}"
+
+      - name: Upload run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jobready-daily-${{ github.run_id }}
+          path: |
+            codequest_jobs/output/runs/*.json
+            codequest_jobs/output/jobready_daily_*.json
+          if-no-files-found: ignore
