@@ -24,10 +24,15 @@ on:
         default: false
         type: boolean
       validation_limit:
-        description: "Catalog rows to validate (default 200)"
+        description: "Catalog rows to validate (default 200; ignored when full_audit is true)"
         required: false
         default: "200"
         type: string
+      full_audit:
+        description: "Validate every supported-source catalog row (--full-audit)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: jobready-daily-production
@@ -70,9 +75,13 @@ jobs:
           if [ "${{ inputs.skip_scrape }}" = "true" ]; then
             ARGS+=(--skip-scrape)
           fi
-          LIMIT="${{ inputs.validation_limit }}"
-          if [ -n "$LIMIT" ] && [ "$LIMIT" != "200" ]; then
-            ARGS+=(--validation-limit "$LIMIT")
+          if [ "${{ inputs.full_audit }}" = "true" ]; then
+            ARGS+=(--full-audit)
+          else
+            LIMIT="${{ inputs.validation_limit }}"
+            if [ -n "$LIMIT" ] && [ "$LIMIT" != "200" ]; then
+              ARGS+=(--validation-limit "$LIMIT")
+            fi
           fi
           python codequest_jobs/run_jobready_daily.py "${ARGS[@]}"
 

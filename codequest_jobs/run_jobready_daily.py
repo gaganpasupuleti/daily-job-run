@@ -618,6 +618,12 @@ def execute_daily(args: argparse.Namespace, *, collect=None, probes=None, journa
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(REPO / "naukri_jobs_scraper" / ".env")
+    except ImportError:
+        pass
     args = parse_args(argv)
     if args.preflight and args.apply_schema:
         raise SystemExit("choose either --preflight or --apply-schema")
