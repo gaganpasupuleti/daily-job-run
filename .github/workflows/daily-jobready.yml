@@ -7,6 +7,7 @@
 # Optional (browse sync after daily run / morning schedule):
 #   JOB_READY_APP_DATABASE_URL — student JobReady app DB (jobs table)
 #   JOBREADY_APP_CONFIRM_TARGET — host:port/database only (not a DSN), e.g. host:5432/railway
+#   (import + browse-sync use JOB_READY_APP_DATABASE_URL and JOBREADY_APP_CONFIRM_TARGET)
 #
 # Optional (better Indeed / Greenhouse validation):
 #   INDEED_API_KEY, GREENHOUSE_HARVEST_*
@@ -39,6 +40,21 @@ on:
         required: false
         default: true
         type: boolean
+      import_catalog:
+        description: "Import missing catalog-active rows into browse DB (needs app secrets)"
+        required: false
+        default: true
+        type: boolean
+      import_batch_size:
+        description: "Max new jobs to import per batch (scheduled default 100)"
+        required: false
+        default: "100"
+        type: string
+      import_max_batches:
+        description: "Import loops per run (scheduled default 3 ≈ 300 jobs / 7h)"
+        required: false
+        default: "3"
+        type: string
 
 concurrency:
   group: jobready-daily-production
@@ -104,10 +120,70 @@ jobs:
             codequest_jobs/output/jobready_daily_*.json
           if-no-files-found: ignore
 
-  browse-sync:
+  catalog-import:
     needs: daily
     if: >-
       always() && needs.daily.result == 'success'
+      && (
+        github.event_name == 'schedule'
+        || (github.event_name == 'workflow_dispatch' && inputs.import_catalog == true)
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      JOB_READY_DATABASE_URL: ${{ secrets.JOB_READY_DATABASE_URL }}
+      JOB_READY_APP_DATABASE_URL: ${{ secrets.JOB_READY_APP_DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r naukri_jobs_scraper/requirements.txt
+
+      - name: Preflight import targets
+        env:
+          JOBREADY_APP_CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${JOB_READY_DATABASE_URL:-}" ] || [ -z "${JOB_READY_APP_DATABASE_URL:-}" ] || [ -z "${JOBREADY_APP_CONFIRM_TARGET:-}" ]; then
+            echo "::error::Catalog import needs JOB_READY_DATABASE_URL, JOB_READY_APP_DATABASE_URL, and JOBREADY_APP_CONFIRM_TARGET"
+            exit 1
+          fi
+
+      - name: Dry-run catalog import
+        env:
+          CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+        run: |
+          set -euo pipefail
+          python codequest_jobs/import_catalog_to_app.py --dry-run --batch-size 5
+
+      - name: Import missing catalog jobs
+        env:
+          CONFIRM_TARGET: ${{ secrets.JOBREADY_APP_CONFIRM_TARGET }}
+        run: |
+          set -euo pipefail
+          BATCH=100
+          LOOPS=3
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            BATCH="${{ inputs.import_batch_size }}"
+            LOOPS="${{ inputs.import_max_batches }}"
+          fi
+          python codequest_jobs/align_browse_to_catalog_active.py \
+            --confirm-target "$CONFIRM_TARGET" \
+            --batch-size "$BATCH" \
+            --max-batches "$LOOPS" \
+            --skip-membership
+
+  browse-sync:
+    needs: [daily, catalog-import]
+    if: >-
+      always() && needs.daily.result == 'success'
+      && (needs.catalog-import.result == 'success' || needs.catalog-import.result == 'skipped')
       && (
         github.event_name == 'schedule'
         || (github.event_name == 'workflow_dispatch' && inputs.sync_browse == true)
