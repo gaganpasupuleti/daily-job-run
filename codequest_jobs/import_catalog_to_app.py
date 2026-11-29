@@ -151,7 +151,13 @@ def load_job_source_ids(app_url: str) -> dict[str, str]:
     mapping: dict[str, str] = {}
     with _connect(app_url) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT id::text, lower(name), slug FROM job_sources")
+            try:
+                cur.execute("SELECT id::text, lower(name), slug FROM job_sources")
+            except psycopg2.Error as exc:
+                conn.rollback()
+                if exc.pgcode == "42P01":
+                    return mapping
+                raise
             for source_id, name, slug in cur.fetchall():
                 if slug:
                     mapping[slug.lower()] = source_id

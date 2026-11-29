@@ -91,9 +91,10 @@ if APP_URL and CATALOG_URL:
             except Exception:
                 raise unittest.SkipTest("disposable database unavailable") from None
             with cls.catalog.cursor() as cur:
+                cur.execute("DROP TABLE IF EXISTS validated_jobs")
                 cur.execute(
                     """
-                    CREATE TABLE IF NOT EXISTS validated_jobs (
+                    CREATE TABLE validated_jobs (
                         job_id text PRIMARY KEY,
                         source text,
                         source_id text,
@@ -124,9 +125,27 @@ if APP_URL and CATALOG_URL:
                 )
             cls.catalog.commit()
             with cls.app.cursor() as cur:
+                cur.execute("DROP TABLE IF EXISTS jobs CASCADE")
+                cur.execute("DROP TABLE IF EXISTS job_sources CASCADE")
                 cur.execute(
                     """
-                    CREATE TABLE IF NOT EXISTS jobs (
+                    CREATE TABLE job_sources (
+                        id uuid PRIMARY KEY,
+                        name varchar(255) NOT NULL,
+                        slug varchar(255) NOT NULL
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT INTO job_sources (id, name, slug)
+                    VALUES (%s, 'naukri', 'jobs-server-naukri')
+                    """,
+                    ("16af0112-572c-4b31-8bbc-34ef94ebf868",),
+                )
+                cur.execute(
+                    """
+                    CREATE TABLE jobs (
                         id uuid PRIMARY KEY,
                         slug varchar(180) UNIQUE NOT NULL,
                         title varchar(255) NOT NULL,
@@ -167,8 +186,17 @@ if APP_URL and CATALOG_URL:
 
         @classmethod
         def tearDownClass(cls) -> None:
-            cls.app.close()
-            cls.catalog.close()
+            try:
+                with cls.app.cursor() as cur:
+                    cur.execute("DROP TABLE IF EXISTS jobs CASCADE")
+                    cur.execute("DROP TABLE IF EXISTS job_sources CASCADE")
+                cls.app.commit()
+                with cls.catalog.cursor() as cur:
+                    cur.execute("DROP TABLE IF EXISTS validated_jobs")
+                cls.catalog.commit()
+            finally:
+                cls.app.close()
+                cls.catalog.close()
 
         def setUp(self) -> None:
             with self.catalog.cursor() as cur:

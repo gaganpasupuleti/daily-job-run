@@ -269,6 +269,8 @@ class InvariantTests(unittest.TestCase):
         cls.catalog.close()
 
     def setUp(self) -> None:
+        self.app.rollback()
+        self.catalog.rollback()
         self._truncate()
 
     def _truncate(self) -> None:
